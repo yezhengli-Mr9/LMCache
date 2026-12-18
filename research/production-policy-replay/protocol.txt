@@ -1,0 +1,86 @@
+Production-policy replay protocol, frozen before the first policy result
+======================================================================
+
+Purpose: compare existing MP LRU and ARC through their real public callbacks,
+not introduce an eviction algorithm or claim an inference speedup.
+Product/API work remains gated on CODEOWNER approval in LMCache/LMCache#7593.
+Source: LMCache 8e45061af8401ad7b66aa2594e968732c3d8425c.
+
+Inputs
+------
+Public CC BY 4.0 traces by Yiyu Liu, Minlan Yu, Juncheng Yang:
+https://huggingface.co/datasets/harvardMadsys/2026_prefixcache
+Revision: ba89a343a048073dda72617bb6087910da6214d0
+Paper: https://arxiv.org/abs/2609.28870
+FreeInference SHA256:
+39f75bbba1ce912546517802719ef7742d0db7fa53dcbc66681bba090aa5d1f7
+Chutes SHA256:
+da57f89c74db817c121d24d3d6e4bc415eb7dd54aa72548c6971a991bd99970b
+
+Per trace: first 4 contiguous, non-overlapping windows of 1024 requests each;
+reset each policy at each window, warm on 256 requests, measure the next 768.
+These are bounded completion-order samples, not full-trace replication.
+Four adjacent windows are descriptive samples, not independent replicates.
+Validate header magic/version, record lengths, nonnegative input length,
+ceil(input_length/16) == n_blocks, unique positional IDs within each request,
+and monotonic completion times. Only floor(input_length/16) chunks are replayed.
+Incomplete input tails are counted in input tokens but never cache hits.
+Output tokens, oracle next-access metadata and session labels are not consulted.
+
+Request semantics
+-----------------
+Single model/group/rank, fixed-size chunks. Genuine ObjectKey instances preserve
+the full uint64 positional IDs without lossy folding. A hit stops at the first
+missing chunk. Resident suffixes beyond that gap are measured separately and
+never counted or touched as read hits.
+
+Touch the contiguous hit prefix. To admit missing complete input chunks, pin
+all request chunks already resident, free only the required number of slots,
+and submit one ordered missing-chunk batch to the lifecycle callbacks.
+No key is admitted twice. If the unique complete request exceeds capacity,
+skip all new admissions without evicting warm residents; existing hits still
+count. Zero capacity is allowed. Confirm every selected eviction synchronously
+with on_keys_removed and check resident/tracked counts after every request.
+Never exceed configured capacity.
+
+Matrix fixed before results
+---------------------------
+Policies: actual production LRUEvictionPolicy and ARCEvictionPolicy.
+Trace capacities: 4096, 16384, 65536 chunks.
+Schedules:
+  demand: admission-time eviction only.
+  request_tick: demand eviction plus, AFTER each request is unpinned,
+    a pressure check at occupancy >= 0.8 and eviction ratio 0.2.
+    This is a timing ablation, NOT the asynchronous once-per-second controller.
+Lifecycles:
+  reserve_create: on_keys_reserved followed by on_keys_created.
+  create_only: on_keys_created only; diagnostic ablation.
+All arms start empty, consume identical requests, and use identical admission
+and pinning rules. Randomize arm execution order with a fixed seed per window.
+Eviction ratios are hints: retry a short batch, but fail if no progress.
+ARC infers capacity from observed high-water residency; do not mutate internals.
+
+Synthetic checks:
+  shared-prefix scan, phase shift, growing sessions;
+  seeds 0..4, 512 requests/seed/workload, 128 warmup requests;
+  capacities 64, 256, 1024 chunks; same complete 24-arm matrix.
+Each synthetic ID represents a full positional prefix, not merely token content.
+Report all results, including regressions. Independent seeds permit paired
+bootstrap mean ARC-minus-LRU hit-rate differences; adjacent public windows do
+not justify IID confidence intervals. No post-result workload tuning.
+
+Metrics
+-------
+Usable full-chunk hit rate and input-token hit rate; stranded resident suffix
+chunks; confirmed evictions; admitted/skipped chunks; peak/final occupancy;
+policy callback wall-clock nanoseconds/calls measured separately from parsing,
+ObjectKey construction and resident bookkeeping. No KV allocation or inference
+occurs, so no TTFT, accelerator throughput, billed-token or CUDA-parity claim.
+
+Publication
+-----------
+Keep source checkout clean. Publish standalone scripts, tests, machine-readable
+results, provenance and limitations only on a fork research branch and link
+them from the design issue. Do not copy multi-hundred-MB original traces.
+Any proposed new policy requires robust independent evidence and a separate
+approved design; a negative comparison is an acceptable result.
