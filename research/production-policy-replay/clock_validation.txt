@@ -1,0 +1,4 @@
+1 file reformatted, 1 file left unchanged
+All checks passed!
+...........................                                              [100%]
+27 passed in 10.01s

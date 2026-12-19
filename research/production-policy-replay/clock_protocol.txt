@@ -1,0 +1,74 @@
+Held-out clock-sensitivity protocol, fixed before obtaining any result
+====================================================================
+
+Question: does a once-per-request pressure approximation change the ranking
+of existing production LRU/ARC compared with a one-second eviction clock?
+This is a serial causal timing sensitivity experiment, not real serving.
+No product interface or new eviction/admission algorithm is introduced.
+LMCache source stays pinned to 8e45061af8401ad7b66aa2594e968732c3d8425c.
+Base harness stays byte-identical to fork commit
+0b0c217697a22df043e61453809bdf2cad9ca5e9.
+
+Data and held-out selection
+--------------------------
+Use the same hash-verified CC BY 4.0 FreeInference/Chutes public trace files,
+dataset revision ba89a343a048073dda72617bb6087910da6214d0; authors Yiyu Liu,
+Minlan Yu and Juncheng Yang; associated paper arXiv:2609.28870.
+Skip the first 4096 requests used in the previous comparison.
+Use the next 4096 requests: four non-overlapping windows of 1024.
+Reset per window; warm on the first 256, measure the next 768.
+No tuning or alternate-window selection after results.
+Retain original completion timestamps, never use future-next-access metadata.
+Validate the entire streamed 8192-request prefix with the existing LCP parser.
+
+Matrix
+------
+2 traces x 4 held-out windows x 2 policies x 3 capacities x 3 schedules
+= 144 complete arms. Lifecycles: reserve/create only, as the prior serial
+ablation found zero hit-chunk differences; this is not a concurrency claim.
+Capacities: 4096, 16384, 65536 complete chunks.
+Pressure settings: occupancy >= 0.8, eviction ratio 0.2.
+Schedules:
+  demand: admission-pressure only.
+  request_tick: demand plus one pressure check after each request.
+  clock: demand plus one pressure check every 1,000,000 microseconds.
+Clock epoch: first completion timestamp in the window. Ticks at epoch+n*1s,
+n>=1, are processed BEFORE the request at/after that time. Equal-time ticks
+therefore precede its match/admission. A request is a serial atomic action
+at completion; no keys are pinned between requests. No after-final-request
+tail ticks are charged to the measured interval.
+All clocks consume recorded timestamps without host sleeps.
+Empty/below-watermark idle ticks may be skipped analytically, but the exact
+number of scheduled and effective ticks is recorded. Skipping must preserve
+literal-per-tick results and resident order; validate with a separate oracle.
+
+All admission, complete-prefix hit accounting, stranded suffix handling,
+pinning, oversized-request skipping and confirmed removals are unchanged
+from protocol.txt. Callbacks use actual production classes and native runtime.
+Every request checks capacity and tracked resident counts.
+Randomize arm execution order reproducibly per window.
+Persist incomplete progress until all 144 arms finish.
+
+Metrics and controls
+--------------------
+Raw input/full-chunk/hit/stranded/skipped/admitted/evicted counts, residency,
+scheduled/effective ticks, policy callback ns/calls, original window times.
+Report mean per-window token-hit rates and paired ARC-minus-LRU differences
+for EVERY capacity/schedule; no IID confidence interval on adjacent windows.
+Also report clock-minus-demand and clock-minus-request-tick for each policy.
+Synthetic contract controls include: cold/hot, equal-time boundary, long idle,
+timestamp reversal, large jumps with exact tick counts, pressure threshold,
+and independent literal-tick reference equality over seeded event streams.
+Demand/request-tick are invariant to timestamp rescaling; clock is not.
+No new synthetic workload is tuned for a policy advantage.
+
+Limits
+------
+Completion-order serial events cannot reconstruct overlapping arrivals,
+background-thread start phase, realistic pin durations, I/O or callback delay.
+Clock ticks are semantically closer in frequency, NOT production equivalence.
+Clock phase is fixed, not varied; long production traces and phase sensitivity
+remain future work. Reset/warm windows are still bounded descriptive samples.
+No KV allocation/inference, GPU/ROCm/CUDA, TTFT or billed-token claims.
+No novelty claim: a methodology ablation and possible negative result.
+No implementation PR before CODEOWNER approval in LMCache/LMCache#7593.
